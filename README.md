@@ -18,8 +18,8 @@ Terraform for the shop in `ecommerce-app`: network, EKS cluster, PostgreSQL (RDS
 
 ## Set up (once)
 
-1. **AWS roles.** Run `bash scripts/first-time-setup.sh` with an administrator login.
-2. **Variables.** Settings > Secrets and variables > Actions > Variables: `AWS_PLAN_ROLE_ARN` and `AWS_APPLY_ROLE_ARN` from the script, and optionally `ADMIN_ARN`, your own IAM user's ARN, for `kubectl`.
+1. **AWS role.** Run `bash scripts/first-time-setup.sh` with an administrator login.
+2. **Variables.** Settings > Secrets and variables > Actions > Variables: `AWS_ROLE_ARN` from the script, and optionally `ADMIN_ARN`, your own IAM user's ARN, for `kubectl`.
 3. **Approval.** Settings > Environments > New environment, named `production`. Add yourself under Required reviewers, and under Deployment branches allow only `main`.
 4. **Protect `main`.** Settings > Rules > Rulesets > New branch ruleset, for the default branch: require a pull request, require the status check `plan` with the branch up to date, block force pushes. Leave the bypass list empty.
 5. **Connect the app.** After the first apply, save the output `app_repo_role_arn` as the variable `AWS_ROLE_ARN` in the `ecommerce-app` repo and run its Deploy workflow.
@@ -38,4 +38,4 @@ Roughly US$6 to 7 a day in us-east-1 while it is running: cluster $2.40, nodes $
 
 - `rds.tf`: keep a final snapshot, and turn on `multi_az` and `deletion_protection`.
 - Add a domain and HTTPS.
-- Require a second person's approval on pull requests, and give the apply role less than administrator rights.
+- Require a second person's approval on pull requests, and use a separate read-only role for the plan. With one administrator role, anyone who can push a branch could change the workflow there and skip the approval.
