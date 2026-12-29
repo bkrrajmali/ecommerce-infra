@@ -1,5 +1,6 @@
-# Every push: check the code. Nothing in AWS changes.
-# By hand (Actions > Infrastructure > Run workflow): plan, apply or destroy.
+# Push to any branch:  check the code and show the plan. Nothing in AWS changes.
+# Merge into main:     plan again, wait for an approval, then apply exactly that plan.
+# Destroy:             Actions > Infrastructure > Run workflow, on main. It waits for an approval too.
 name: Infrastructure
 
 on:
@@ -8,73 +9,136 @@ on:
     inputs:
       action:
         type: choice
-        options: [plan, apply, destroy]
-        default: plan
+        options: [apply, destroy]
+        default: apply
 
 permissions:
   contents: read
+  actions: read # see the approval rule of the production environment
   id-token: write # log in to AWS without stored keys
+
+concurrency:
+  group: infrastructure-${{ github.ref }}
 
 env:
   AWS_REGION: us-east-1
+  ACTION: ${{ inputs.action || 'apply' }}
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   TF_VAR_admin_arn: ${{ vars.ADMIN_ARN }}
 
 defaults:
   run:
+    shell: bash
     working-directory: terraform
 
 jobs:
-  check:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-        with:
-          terraform_version: "1.17.3"
-      - run: terraform fmt -check
-      - run: terraform init -backend=false
-      - run: terraform validate
 
-  terraform:
-    name: ${{ inputs.action || 'plan, apply or destroy' }}
-    needs: check
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    concurrency: infrastructure # one at a time
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: "1.17.3"
           terraform_wrapper: false
 
+      - name: Log in to AWS (read only)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - run: terraform fmt -check
+      - run: terraform init
+      - run: terraform validate
+
+      - name: Plan
+        id: plan
+        run: |
+          destroy=false
+          if [ "$ACTION" = destroy ]; then destroy=true; fi
+          # Exit code 0 = nothing to change, 2 = changes, anything else = error
+          code=0
+          terraform plan -no-color -lock=false -detailed-exitcode -destroy="$destroy" -out=tfplan || code=$?
+          if [ "$code" != 0 ] && [ "$code" != 2 ]; then exit "$code"; fi
+          if [ "$code" = 2 ]; then echo "changes=true" >> "$GITHUB_OUTPUT"; fi
+          terraform show -no-color tfplan > plan.txt
+          {
+            echo "### Terraform plan"
+            grep -E '^(Plan:|No changes)' plan.txt || true
+            echo '```'
+            head -c 900000 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the plan for the apply job
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan
+          path: |
+            terraform/tfplan
+            terraform/.terraform.lock.hcl
+          include-hidden-files: true
+          retention-days: 3
+
+      # Without a reviewer, GitHub would run the apply job without asking anyone
+      - name: Stop if nobody has to approve
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/production" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]] | length') || reviewers=0
+          if [ "$reviewers" -lt 1 ]; then
+            echo "::error::Add a required reviewer under Settings > Environments > production, then run this again."
+            exit 1
+          fi
+
+  apply:
+    name: ${{ inputs.action || 'apply' }}
+    needs: plan
+    # Only on main, and only if there is something to change or somebody started it by hand
+    if: github.ref == 'refs/heads/main' && (needs.plan.outputs.changes == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment: production # waits here for the approval
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfplan
+          path: terraform
+
       - name: Log in to AWS
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - run: terraform init
-
-      - name: Plan
-        if: inputs.action == 'plan'
-        run: terraform plan
-
-      - name: Apply
-        if: inputs.action == 'apply'
-        run: |
-          terraform apply -auto-approve
-          ../scripts/prepare-cluster.sh
+      - run: terraform init -lockfile=readonly
 
       # Kubernetes made the load balancer, not Terraform. It has to go first or the VPC can't be deleted.
-      - name: Destroy
-        if: inputs.action == 'destroy'
+      - name: Remove the app and its load balancer
+        if: env.ACTION == 'destroy'
         run: |
           if aws eks describe-cluster --name ecommerce-eks >/dev/null 2>&1; then
             aws eks update-kubeconfig --name ecommerce-eks
             kubectl delete namespace ecommerce --ignore-not-found --timeout=10m
             sleep 60
           fi
-          terraform destroy -auto-approve
+
+      - name: Run the approved plan
+        run: terraform apply -no-color tfplan
+
+      - name: Prepare the cluster for the app
+        if: env.ACTION == 'apply'
+        run: ../scripts/prepare-cluster.sh
