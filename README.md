@@ -10,7 +10,7 @@ Terraform for the shop in `ecommerce-app`: network, EKS cluster, PostgreSQL (RDS
 | `ecr.tf` | `ecommerce/catalog`, `ecommerce/orders`, `ecommerce/web` |
 | `github.tf` | The role that the app's pipeline uses |
 
-## How a change goes live
+##  How a change goes live
 
 1. Make a branch and push it. The pipeline shows the plan.
 2. Open a pull request. A second person reads the plan and approves it, then it can be merged. Nobody can push to `main` directly.
