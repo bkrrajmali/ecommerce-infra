@@ -13,15 +13,15 @@ Terraform for the shop in `ecommerce-app`: network, EKS cluster, PostgreSQL (RDS
 ## How a change goes live
 
 1. Make a branch and push it. The pipeline shows the plan.
-2. Read the plan, open a pull request and merge it. Nobody can push to `main` directly.
-3. The pipeline plans again on `main` and waits. After an approval it applies exactly that plan.
+2. Open a pull request. A second person reads the plan and approves it, then it can be merged. Nobody can push to `main` directly.
+3. The pipeline plans again on `main` and waits. After a second approval it applies exactly that plan.
 
 ## Set up (once)
 
 1. **AWS role.** Run `bash scripts/first-time-setup.sh` with an administrator login.
 2. **Variables.** Settings > Secrets and variables > Actions > Variables: `AWS_ROLE_ARN` from the script, and optionally `ADMIN_ARN`, your own IAM user's ARN, for `kubectl`.
 3. **Approval.** Settings > Environments > New environment, named `production`. Add yourself under Required reviewers, and under Deployment branches allow only `main`.
-4. **Protect `main`.** Settings > Rules > Rulesets > New branch ruleset, for the default branch: require a pull request, require the status check `plan` with the branch up to date, block force pushes. Leave the bypass list empty.
+4. **Protect `main`.** Settings > Rules > Rulesets > New branch ruleset, for the default branch: require a pull request with 1 approval, dismiss old approvals when new commits are pushed, require the status check `plan` with the branch up to date, block force pushes. Leave the bypass list empty.
 5. **Connect the app.** After the first apply, save the output `app_repo_role_arn` as the variable `AWS_ROLE_ARN` in the `ecommerce-app` repo and run its Deploy workflow.
 
 On a free GitHub account, steps 3 and 4 need a public repo.
@@ -38,4 +38,4 @@ Roughly US$6 to 7 a day in us-east-1 while it is running: cluster $2.40, nodes $
 
 - `rds.tf`: keep a final snapshot, and turn on `multi_az` and `deletion_protection`.
 - Add a domain and HTTPS.
-- Require a second person's approval on pull requests, and use a separate read-only role for the plan. With one administrator role, anyone who can push a branch could change the workflow there and skip the approval.
+- Use a separate read-only role for the plan. With one administrator role, anyone who can push a branch could change the workflow there and skip the approval.
