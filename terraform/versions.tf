@@ -14,7 +14,7 @@ terraform {
   }
 
   backend "s3" {
-    bucket       = "aws-terraform-eks-3245" # the bucket your other projects use
+    bucket       = "ecommerce-tfstate-175157388210" # the bucket your other projects use
     key          = "ecommerce/terraform.tfstate"
     region       = "us-east-1"
     encrypt      = true
